@@ -31,6 +31,29 @@ pub struct PdfConfig {
     /// base path, as `realpath(base_path())`.
     pub chroot: Option<PathBuf>,
 
+    /// Where relative image paths are found: `public_path`. `None` is the application's
+    /// `public` directory.
+    pub public_path: Option<PathBuf>,
+
+    /// Cache every PDF that [`render`](crate::Pdf::render) makes: `laravel-pdf.cache.automatic`,
+    /// from `LARAVEL_PDF_CACHE_AUTOMATIC`.
+    #[env("LARAVEL_PDF_CACHE_AUTOMATIC", default = false)]
+    pub cache_automatic: bool,
+
+    /// The cache store: `laravel-pdf.cache.store`, from `LARAVEL_PDF_CACHE_STORE`. The default
+    /// store when `None`.
+    #[env("LARAVEL_PDF_CACHE_STORE")]
+    pub cache_store: Option<String>,
+
+    /// The cache keys' prefix: `laravel-pdf.cache.prefix`. `laravel-pdf`.
+    #[section(default = "laravel-pdf".to_owned())]
+    pub cache_prefix: String,
+
+    /// How long PDFs are cached, in seconds: `laravel-pdf.cache.ttl`, from
+    /// `LARAVEL_PDF_CACHE_TTL`. A day.
+    #[env("LARAVEL_PDF_CACHE_TTL", default = 86_400)]
+    pub cache_ttl: u64,
+
     /// The disk `save` writes to when none is given: `dompdf.disk`. `None` writes to the local
     /// filesystem path.
     pub disk: Option<String>,

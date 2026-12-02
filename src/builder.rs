@@ -17,7 +17,8 @@ use laravel::http::{IntoResponse, Response, StatusCode};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::engine::{self, Layout};
+use crate::config;
+use crate::engine::{self, Document, Encryption, Metadata, Permission};
 use crate::fake;
 use crate::paper::{Format, Orientation, Unit, oriented};
 use crate::response::pdf_response;
@@ -44,6 +45,12 @@ pub struct Pdf {
     attachment: bool,
     disk: Option<String>,
     fonts: BTreeMap<String, Vec<u8>>,
+    images: BTreeMap<String, Vec<u8>>,
+    metadata: Metadata,
+    encryption: Option<Encryption>,
+    page_ranges: Option<String>,
+    scale: f32,
+    cache: Option<(Option<u64>, Option<String>)>,
 }
 
 fn view_data(data: impl Serialize) -> Map<String, Value> {
@@ -66,6 +73,12 @@ impl Pdf {
             attachment: false,
             disk: None,
             fonts: BTreeMap::new(),
+            images: BTreeMap::new(),
+            metadata: Metadata::default(),
+            encryption: None,
+            page_ranges: None,
+            scale: 1.0,
+            cache: None,
         }
     }
 
@@ -194,6 +207,123 @@ impl Pdf {
         self
     }
 
+    /// Document information: `meta(title:, author:, subject:, keywords:, creator:, creationDate:)`.
+    /// `keywords` is a comma-separated string, as in spatie's.
+    #[must_use]
+    pub fn meta(mut self, metadata: Meta) -> Self {
+        self.metadata = Metadata {
+            title: metadata.title,
+            author: metadata.author,
+            subject: metadata.subject,
+            keywords: metadata
+                .keywords
+                .map(|keywords| {
+                    keywords
+                        .split(',')
+                        .map(|keyword| keyword.trim().to_owned())
+                        .filter(|keyword| !keyword.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            creator: metadata.creator,
+            producer: None,
+            creation_date: metadata.creation_date,
+        };
+        self
+    }
+
+    /// Protects the PDF with passwords: `encrypt($userPassword, $ownerPassword, $permissions)`.
+    /// `None` permissions grant every one, as in spatie's.
+    #[must_use]
+    pub fn encrypt(
+        mut self,
+        user_password: &str,
+        owner_password: Option<&str>,
+        permissions: Option<&[Permission]>,
+    ) -> Self {
+        self.encryption = Some(Encryption {
+            user_password: user_password.to_owned(),
+            owner_password: owner_password.unwrap_or_default().to_owned(),
+            permissions: permissions.map_or_else(
+                || {
+                    vec![
+                        Permission::Print,
+                        Permission::Modify,
+                        Permission::Copy,
+                        Permission::Annotate,
+                        Permission::FillForms,
+                        Permission::Accessibility,
+                        Permission::Assemble,
+                        Permission::PrintHighQuality,
+                    ]
+                },
+                <[Permission]>::to_vec,
+            ),
+        });
+        self
+    }
+
+    /// Keeps only these pages, such as `1-3,5`: `pageRanges($pageRanges)`.
+    #[must_use]
+    pub fn page_ranges(mut self, ranges: impl Into<String>) -> Self {
+        self.page_ranges = Some(ranges.into());
+        self
+    }
+
+    /// Scales the content, 1.0 being its size: `scale($scale)`.
+    #[must_use]
+    pub fn scale(mut self, scale: f32) -> Self {
+        self.scale = scale;
+        self
+    }
+
+    /// Gives the image of an `<img src="...">` its bytes, for images that aren't `data:` URIs
+    /// or files under the public path.
+    #[must_use]
+    pub fn with_image(mut self, src: impl Into<String>, bytes: Vec<u8>) -> Self {
+        self.images.insert(src.into(), bytes);
+        self
+    }
+
+    /// Caches the PDF in the configured cache store, for `ttl` seconds or the configured TTL:
+    /// `cache($ttl, $key)`. The key is the SHA-1 of the HTML and options unless given.
+    #[must_use]
+    pub fn cache(mut self, ttl: Option<u64>, key: Option<&str>) -> Self {
+        self.cache = Some((ttl, key.map(str::to_owned)));
+        self
+    }
+
+    /// Doesn't cache the PDF, even with automatic caching: `dontCache()`.
+    #[must_use]
+    pub fn dont_cache(mut self) -> Self {
+        self.cache = Some((Some(0), None));
+        self
+    }
+
+    /// Downloads the `http://` and `https://` images of the view, header and footer with the
+    /// framework's HTTP client, as Chromium loads them. [`save`](Self::save) does it itself.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a view can't be rendered.
+    pub async fn load_remote_images(mut self) -> laravel::Result<Self> {
+        let mut html = self.get_html()?;
+        for band in [&self.header, &self.footer].into_iter().flatten() {
+            html.push_str(&render_source(band)?);
+        }
+        for src in engine::image_sources(&html) {
+            if self.images.contains_key(&src) || !(src.starts_with("http://") || src.starts_with("https://")) {
+                continue;
+            }
+            if let Ok(response) = laravel::http::client::get(&src).await
+                && response.successful()
+            {
+                self.images.insert(src, response.bytes().to_vec());
+            }
+        }
+        Ok(self)
+    }
+
     /// The view's name, when the PDF is made from a view.
     #[must_use]
     pub fn view_name(&self) -> Option<&str> {
@@ -239,35 +369,98 @@ impl Pdf {
         render_source(&self.source)
     }
 
-    /// The PDF's bytes: `generatePdfContent()`.
+    /// What the PDF is rendered from.
+    fn document(&self) -> laravel::Result<Document> {
+        let html = self.get_html()?;
+        let header_html = self.header.as_ref().map(render_source).transpose()?;
+        let footer_html = self.footer.as_ref().map(render_source).transpose()?;
+        let mut sources = engine::image_sources(&html);
+        for band in [&header_html, &footer_html].into_iter().flatten() {
+            sources.extend(engine::image_sources(band));
+        }
+        Ok(Document {
+            images: crate::dompdf::resolve_images(&sources, &self.images),
+            html,
+            header_html,
+            footer_html,
+            size: oriented(self.size, self.orientation),
+            margins: self.margins,
+            fonts: self.fonts.clone(),
+            metadata: self.metadata.clone(),
+            encryption: self.encryption.clone(),
+            page_ranges: self.page_ranges.clone(),
+            scale: self.scale,
+        })
+    }
+
+    /// The PDF's bytes: `generatePdfContent()`. Caching applies to [`render`](Self::render),
+    /// which is async.
     ///
     /// # Errors
     ///
     /// Fails when the view or the PDF can't be rendered.
     pub fn generate_pdf_content(&self) -> laravel::Result<Vec<u8>> {
         let html = self.get_html()?;
-        if fake::record(fake::Recorded::Generated(self.clone(), html.clone())) {
+        if fake::record(fake::Recorded::Generated(self.clone(), html)) {
             return Ok(fake::DUMMY_PDF.to_vec());
         }
+        Ok(engine::render(&self.document()?)?)
+    }
 
-        let mut layout = Layout {
-            size: oriented(self.size, self.orientation),
-            margins: self.margins,
-            fonts: self.fonts.clone(),
-            ..Layout::default()
+    /// The PDF's bytes, from the cache when [`cache`](Self::cache) or automatic caching is on.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the view or the PDF can't be rendered, or the cache fails.
+    pub async fn render(&self) -> laravel::Result<Vec<u8>> {
+        use base64::Engine;
+
+        let config = config::current();
+        let cache = match &self.cache {
+            Some((Some(0), _)) => None,
+            Some((ttl, key)) => Some((ttl.or(Some(config.cache_ttl)), key.clone())),
+            None if config.cache_automatic => Some((Some(config.cache_ttl), None)),
+            None => None,
         };
-        if let Some(header) = &self.header {
-            let (text, numbers) = engine::header_text(&render_source(header)?);
-            layout.header = Some(text).filter(|text| !text.is_empty());
-            layout.page_numbers |= numbers;
-        }
-        if let Some(footer) = &self.footer {
-            let (text, numbers) = engine::header_text(&render_source(footer)?);
-            layout.footer = Some(text).filter(|text| !text.is_empty());
-            layout.page_numbers |= numbers;
-        }
+        let Some((ttl, key)) = cache else {
+            return self.generate_pdf_content();
+        };
 
-        Ok(engine::render(&html, &layout)?)
+        let document = self.document()?;
+        let key = format!(
+            "{}:{}",
+            config.cache_prefix,
+            key.unwrap_or_else(|| fingerprint(&document))
+        );
+        let store = match &config.cache_store {
+            Some(name) => laravel::cache::store(name)?,
+            None => laravel::cache::store(&laravel::config().section::<laravel::config::cache::Cache>().default)?,
+        };
+        if let Some(cached) = store.get::<String>(&key).await?
+            && let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(cached)
+        {
+            return Ok(bytes);
+        }
+        let bytes = self.generate_pdf_content()?;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let ttl = std::time::Duration::from_secs(ttl.unwrap_or(10 * 365 * 24 * 3600));
+        store.put(&key, encoded, ttl).await?;
+        Ok(bytes)
+    }
+
+    /// The PDF as a mail attachment, named after [`name`](Self::name) (`download.pdf` by
+    /// default): `toMailAttachment()`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the view or the PDF can't be rendered.
+    pub fn to_mail_attachment(&self) -> laravel::Result<laravel::mail::Attachment> {
+        let name = if self.download_name.is_empty() {
+            "download.pdf"
+        } else {
+            &self.download_name
+        };
+        Ok(laravel::mail::Attachment::from_bytes(self.generate_pdf_content()?, name).content_type("application/pdf"))
     }
 
     /// The PDF as base64: `base64()`.
@@ -281,6 +474,7 @@ impl Pdf {
     }
 
     /// Saves the PDF to `path`, on the [`disk`](Self::disk) when one is set: `save($path)`.
+    /// Remote images are downloaded first.
     ///
     /// # Errors
     ///
@@ -291,14 +485,28 @@ impl Pdf {
             return Ok(self);
         }
 
-        let pdf = self.generate_pdf_content()?;
-        match &self.disk {
-            Some(disk) => {
-                laravel::storage::disk(disk)?.put(path, pdf).await?;
-            }
-            None => std::fs::write(path, pdf)?,
-        }
+        let pdf = self.clone().load_remote_images().await?.render().await?;
+        write(self.disk.as_deref(), path, pdf).await?;
         Ok(self)
+    }
+
+    /// Renders and saves the PDF in a queued job: `saveQueued($path, $connection, $queue)`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the view can't be rendered or the job can't be dispatched.
+    pub async fn save_queued(self, path: &str, connection: Option<&str>, queue: Option<&str>) -> laravel::Result<()> {
+        let html = self.get_html()?;
+        if fake::record(fake::Recorded::Queued(self.clone(), html, path.to_owned())) {
+            return Ok(());
+        }
+        let this = self.load_remote_images().await?;
+        let job = crate::job::GeneratePdf {
+            document: this.document()?,
+            path: path.to_owned(),
+            disk: this.disk.clone(),
+        };
+        crate::job::dispatch(job, connection, queue).await
     }
 
     fn respond(self) -> laravel::Result<Response> {
@@ -311,6 +519,40 @@ impl Pdf {
         let kind = if self.attachment { "attachment" } else { "inline" };
         Ok(pdf_response(pdf, kind, &self.download_name, false))
     }
+}
+
+/// Writes the PDF to a disk, or to the local filesystem.
+pub(crate) async fn write(disk: Option<&str>, path: &str, pdf: Vec<u8>) -> laravel::Result<()> {
+    match disk {
+        Some(disk) => laravel::storage::disk(disk)?.put(path, pdf).await?,
+        None => std::fs::write(path, pdf)?,
+    }
+    Ok(())
+}
+
+/// The cache key of a document: the SHA-1 of its HTML and options, as spatie's fingerprint.
+fn fingerprint(document: &Document) -> String {
+    use sha1::{Digest, Sha1};
+    let mut hasher = Sha1::new();
+    hasher.update(serde_json::to_vec(document).unwrap_or_default());
+    hex::encode(hasher.finalize())
+}
+
+/// The arguments of spatie's `meta()`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Meta {
+    /// `title`.
+    pub title: Option<String>,
+    /// `author`.
+    pub author: Option<String>,
+    /// `subject`.
+    pub subject: Option<String>,
+    /// `keywords`, comma-separated.
+    pub keywords: Option<String>,
+    /// `creator`.
+    pub creator: Option<String>,
+    /// `creationDate`, as a UNIX timestamp.
+    pub creation_date: Option<i64>,
 }
 
 impl IntoResponse for Pdf {

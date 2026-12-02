@@ -12,7 +12,6 @@
 - [What HTML and CSS the engine supports](#what-html-and-css-the-engine-supports)
 - [Configuration](#configuration)
 - [Differences from PHP](#differences-from-php)
-- [Not yet ported (planned for 0.2)](#not-yet-ported-planned-for-02)
 - [License](#license)
 
 ## Installation
@@ -64,6 +63,9 @@ pub async fn invoice(Params(id): Params<i64>) -> laravel::Result<Response> {
 | `.save_to(path, Some("s3")).await?` | `save($path, 's3')` |
 | `.download(name)?` | `download($name)`: `Content-Disposition: attachment` and `Content-Length` |
 | `.stream(name)?` | `stream($name)`: shown inline in the browser |
+| `.add_info([("Title", ..), ("Author", ..)])` | `addInfo([...])`: `Title`, `Author`, `Subject`, `Keywords`, `Creator`, `Producer` |
+| `.set_encryption(password, owner, &["print", "copy"])` | `setEncryption($password, $owner, $pc)` |
+| `.with_image(src, bytes)`, `.load_remote_images().await?` | images dompdf would fetch with `enable_remote` |
 
 Non-ASCII file names get an ASCII fallback and a `filename*` parameter, as Symfony's `HeaderUtils::makeDisposition` writes them.
 
@@ -99,10 +101,17 @@ Pdf::view("pdf.invoice", data! { invoice }).disk("s3").save("invoices/1.pdf").aw
 | `.paper_size(w, h, Unit::Inch)` | `paperSize($w, $h, $unit)` |
 | `.landscape()`, `.portrait()`, `.orientation(..)` | the same |
 | `.margins(top, right, bottom, left, unit)` | `margins(...)` |
-| `.header_view(..)`, `.footer_view(..)`, `.header_html(..)`, `.footer_html(..)` | the same; see [below](#what-html-and-css-the-engine-supports) |
+| `.header_view(..)`, `.footer_view(..)`, `.header_html(..)`, `.footer_html(..)` | the same, drawn in the top and bottom margins of every page |
 | `.name(name)`, `.download(name)`, `.inline(name)` | the same; `.pdf` is added to names without it |
 | `.disk(name)`, `.save(path).await?` | `disk()`, `save()` |
 | `.base64()?`, `.generate_pdf_content()?`, `.get_html()?` | `base64()`, `generatePdfContent()`, `getHtml()` |
+| `.meta(Meta { title, author, subject, keywords, creator, creation_date })` | `meta(...)` |
+| `.encrypt(user, Some(owner), Some(&[Permission::Print]))` | `encrypt($user, $owner, $permissions)`; `None` permissions grant every one |
+| `.page_ranges("1-3,5")`, `.scale(0.8)` | `pageRanges()`, `scale()` |
+| `.cache(Some(ttl), Some(key))`, `.dont_cache()`, `.render().await?` | `cache()`, `dontCache()`: cached in the configured store |
+| `.save_queued(path, connection, queue).await?` | `saveQueued()`: rendered and saved by a queued job |
+| `.to_mail_attachment()?` | `toMailAttachment()` |
+| `.with_image(src, bytes)`, `.load_remote_images().await?` | images Chromium would fetch |
 
 As in spatie's package, the format is `letter` until you set one.
 
@@ -128,13 +137,13 @@ async fn invoices_are_saved(app: Application) -> laravel::Result<()> {
 }
 ```
 
-`assert_saved_where`, `assert_dont_see` and `assert_view_has` with a value are there too. The fake belongs to the test's application, so parallel tests don't see each other's PDFs.
+`assert_saved_where`, `assert_dont_see`, `assert_view_has` with a value, `assert_queued` and `assert_not_queued` are there too. The fake belongs to the test's application, so parallel tests don't see each other's PDFs.
 
 ## What HTML and CSS the engine supports
 
 printpdf 0.13 lays out HTML and CSS with its own engine, in Rust. It is meant for documents such as invoices, receipts, reports and letters: headings, paragraphs, lists, tables and inline styles for fonts, sizes and colors, flowing over several pages. Fonts you embed with `.with_font("DejaVu Sans", bytes)` are used by `font-family`. Check your templates with it, as support for individual CSS properties is narrower than a browser's.
 
-It doesn't run JavaScript, and it doesn't support everything Chromium (spatie's Browsershot driver) or dompdf does: no remote resources and no images in 0.1. Keep PDF views simple and table-based, as you would for dompdf. For example:
+It doesn't run JavaScript, and it doesn't support everything Chromium (spatie's Browsershot driver) or dompdf does. Keep PDF views simple and table-based, as you would for dompdf. For example:
 
 ```html
 <!DOCTYPE html>
@@ -150,7 +159,9 @@ It doesn't run JavaScript, and it doesn't support everything Chromium (spatie's 
 </html>
 ```
 
-**Headers and footers are plain text.** printpdf writes a line of text at the top and bottom of each page, so the HTML of `header_view` and `footer_view` is reduced to its text. A footer containing spatie's `<span class="pageNumber"></span>` (or `totalPages`) turns on page numbers.
+**Images.** `<img src>` may be a `data:` URI, or a file under the public path (`public/` by default, kept inside `chroot` as dompdf does), or any `src` you give bytes to with `with_image`. Remote `http(s)://` images are downloaded with the framework's HTTP client by `load_remote_images().await` and by `save` and `save_queued`; rendering itself is synchronous, so `generate_pdf_content` and responses use the images loaded before.
+
+**Headers and footers** are HTML, rendered in the top and bottom margins of every page, so give the PDF margins for them. As with Chromium, `<span class="pageNumber"></span>` and `<span class="totalPages"></span>` are filled in, and so are dompdf's `{PAGE_NUM}` and `{PAGE_COUNT}`.
 
 ## Configuration
 
@@ -162,6 +173,11 @@ The settings are the keys of `config/dompdf.php` that apply to this engine:
 | `default_paper_orientation` | `portrait` | their orientation |
 | `chroot` | the application's base path | where `load_file` may read |
 | `disk` | `None` | the disk `dompdf::Pdf::save` writes to (`dompdf.disk`) |
+| `public_path` | `public/` | where relative image paths are found (`dompdf.public_path`) |
+| `cache_automatic` | `LARAVEL_PDF_CACHE_AUTOMATIC`, `false` | cache every `render` (`laravel-pdf.cache.automatic`) |
+| `cache_store` | `LARAVEL_PDF_CACHE_STORE`, the default store | the cache store |
+| `cache_prefix` | `laravel-pdf` | the cache keys' prefix |
+| `cache_ttl` | `LARAVEL_PDF_CACHE_TTL`, 86400 | seconds PDFs stay cached |
 
 Change them in your application's `with_config` callback:
 
@@ -179,14 +195,10 @@ Application::configure()
 - **One engine for both APIs.** dompdf and Browsershot (Chromium) are replaced by printpdf, so layouts can differ from what either renders; see [What HTML and CSS the engine supports](#what-html-and-css-the-engine-supports).
 - **Both facades are named `Pdf`**: `laravel_pdf::dompdf::Pdf` for dompdf's and `laravel_pdf::Pdf` for spatie's.
 - **dompdf's engine options** (`font_dir`, `dpi`, `enable_php`, `enable_javascript`, `enable_remote`, `pdf_backend` and the others) don't apply to printpdf and aren't read. `set_option` and `set_options` aren't offered for the same reason.
+- **Encryption** is RC4 with a 128-bit key (PDF 1.4), as dompdf's CPDF backend writes it, for both APIs.
+- **Caching** applies to the async `render`, `save` and `save_queued`; `generate_pdf_content` and responses, which are synchronous, render every time.
+- **Not possible with this engine:** tagged (accessible) PDFs (`tagged()`) and a document outline built from headings (`documentOutline()`), because printpdf has no structure tree and doesn't report where headings land; `scale()` scales the rendered page rather than re-laying it out as Chromium does.
 - **Driver settings** of spatie's package (Browsershot, Cloudflare, Gotenberg, `LARAVEL_PDF_*` variables) don't apply.
-
-## Not yet ported (planned for 0.2)
-
-- **Images** (`<img>`, data URIs and files) and **remote resources**.
-- **HTML headers and footers**; they are text in 0.1.
-- **Document metadata** (`add_info`, spatie's `meta`) written into the file, and **encryption** (`setEncryption`, `encrypt`).
-- **Queued saving** (`saveQueued`), **caching**, `scale`, `pageRanges`, `tagged`, `documentOutline`, and mail attachments (`toMailAttachment`).
 
 ## License
 

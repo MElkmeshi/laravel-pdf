@@ -14,6 +14,7 @@ pub(crate) enum Recorded {
     Saved(Pdf, String, String),
     Responded(Pdf, String),
     Generated(Pdf, String),
+    Queued(Pdf, String, String),
 }
 
 #[derive(Debug, Default)]
@@ -92,7 +93,9 @@ impl PdfFake {
         self.records()
             .into_iter()
             .filter_map(|recorded| match recorded {
-                Recorded::Saved(pdf, html, _) | Recorded::Generated(pdf, html) => Some((pdf, html)),
+                Recorded::Saved(pdf, html, _) | Recorded::Generated(pdf, html) | Recorded::Queued(pdf, html, _) => {
+                    Some((pdf, html))
+                }
                 Recorded::Responded(..) => None,
             })
             .collect()
@@ -180,6 +183,52 @@ impl PdfFake {
             saved.iter().any(|(pdf, path)| expectations(pdf, path)),
             "Did not save a PDF that matched the expectations"
         );
+    }
+
+    /// Asserts a PDF was queued to be saved to `path`, or anywhere with `None`: `assertQueued`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when none was.
+    #[track_caller]
+    pub fn assert_queued(&self, path: Option<&str>) {
+        let queued = self.queued();
+        assert!(
+            queued.iter().any(|queued| path.is_none_or(|path| queued == path)),
+            "{}",
+            path.map_or_else(
+                || "Did not queue a PDF".to_owned(),
+                |path| format!("Did not queue a PDF to `{path}`")
+            )
+        );
+    }
+
+    /// Asserts no PDF was queued to `path`, or at all with `None`: `assertNotQueued`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when one was.
+    #[track_caller]
+    pub fn assert_not_queued(&self, path: Option<&str>) {
+        let queued = self.queued();
+        assert!(
+            !queued.iter().any(|queued| path.is_none_or(|path| queued == path)),
+            "{}",
+            path.map_or_else(
+                || "A PDF was queued unexpectedly".to_owned(),
+                |path| format!("Queued a PDF to `{path}` unexpectedly")
+            )
+        );
+    }
+
+    fn queued(&self) -> Vec<String> {
+        self.records()
+            .into_iter()
+            .filter_map(|recorded| match recorded {
+                Recorded::Queued(_, _, path) => Some(path),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Asserts every saved or generated PDF's HTML contains each of `texts`: `assertSee`.

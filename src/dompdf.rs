@@ -18,7 +18,7 @@ use laravel::http::Response;
 use laravel::view::IntoViewData;
 
 use crate::config;
-use crate::engine::{self, Layout};
+use crate::engine::{self, Document, Encryption, Metadata, Permission};
 use crate::error::PdfError;
 use crate::paper::{Format, Orientation, oriented};
 use crate::response::pdf_response;
@@ -29,8 +29,10 @@ pub struct Pdf {
     html: Option<String>,
     size: (f32, f32),
     orientation: Orientation,
-    info: BTreeMap<String, String>,
+    metadata: Metadata,
     fonts: BTreeMap<String, Vec<u8>>,
+    images: BTreeMap<String, Vec<u8>>,
+    encryption: Option<Encryption>,
 }
 
 impl Default for Pdf {
@@ -41,8 +43,10 @@ impl Default for Pdf {
             html: None,
             size,
             orientation: Orientation::parse(&config.default_paper_orientation),
-            info: BTreeMap::new(),
+            metadata: Metadata::default(),
             fonts: BTreeMap::new(),
+            images: BTreeMap::new(),
+            encryption: None,
         }
     }
 }
@@ -112,13 +116,71 @@ impl Pdf {
         self
     }
 
-    /// Adds document information, such as `Title` or `Author`: `addInfo`. Kept for
-    /// compatibility; the 0.1 engine doesn't write it into the file yet.
+    /// Adds document information: `addInfo(['Title' => ..., 'Author' => ...])`, with the keys
+    /// `Title`, `Author`, `Subject`, `Keywords` (comma-separated), `Creator` and `Producer`.
     #[must_use]
     pub fn add_info(mut self, info: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>) -> Self {
-        self.info
-            .extend(info.into_iter().map(|(key, value)| (key.into(), value.into())));
+        for (key, value) in info {
+            let value: String = value.into();
+            match key.into().as_str() {
+                "Title" => self.metadata.title = Some(value),
+                "Author" => self.metadata.author = Some(value),
+                "Subject" => self.metadata.subject = Some(value),
+                "Keywords" => {
+                    self.metadata.keywords = value
+                        .split(',')
+                        .map(|keyword| keyword.trim().to_owned())
+                        .filter(|k| !k.is_empty())
+                        .collect();
+                }
+                "Creator" => self.metadata.creator = Some(value),
+                "Producer" => self.metadata.producer = Some(value),
+                _ => {}
+            }
+        }
         self
+    }
+
+    /// Protects the PDF with passwords: `setEncryption($password, $ownerpassword, $pc)`, with
+    /// dompdf's permission names (`print`, `modify`, `copy`, `add`). An empty list grants none,
+    /// as in dompdf.
+    #[must_use]
+    pub fn set_encryption(mut self, password: &str, owner_password: &str, permissions: &[&str]) -> Self {
+        self.encryption = Some(Encryption {
+            user_password: password.to_owned(),
+            owner_password: owner_password.to_owned(),
+            permissions: permissions.iter().filter_map(|name| Permission::parse(name)).collect(),
+        });
+        self
+    }
+
+    /// Gives the image of an `<img src="...">` its bytes, for images that aren't `data:` URIs
+    /// or files under the public path.
+    #[must_use]
+    pub fn with_image(mut self, src: impl Into<String>, bytes: Vec<u8>) -> Self {
+        self.images.insert(src.into(), bytes);
+        self
+    }
+
+    /// Downloads the `http://` and `https://` images with the framework's HTTP client, as dompdf
+    /// does with `enable_remote`. Rendering is synchronous, so remote images are fetched here.
+    ///
+    /// # Errors
+    ///
+    /// Never fails today; an image that can't be fetched is left out, as dompdf does.
+    pub async fn load_remote_images(mut self) -> laravel::Result<Self> {
+        let html = self.html.clone().unwrap_or_default();
+        for src in engine::image_sources(&html) {
+            if self.images.contains_key(&src) || !(src.starts_with("http://") || src.starts_with("https://")) {
+                continue;
+            }
+            if let Ok(response) = laravel::http::client::get(&src).await
+                && response.successful()
+            {
+                self.images.insert(src, response.bytes().to_vec());
+            }
+        }
+        Ok(self)
     }
 
     /// Embeds a font for `font-family: <family>` in the HTML. Dompdf loads fonts from its
@@ -135,13 +197,18 @@ impl Pdf {
     ///
     /// Fails when nothing was loaded or the HTML can't be rendered.
     pub fn output(&self) -> laravel::Result<Vec<u8>> {
-        let html = self.html.as_deref().ok_or(PdfError::NothingLoaded)?;
-        let layout = Layout {
+        let html = self.html.clone().ok_or(PdfError::NothingLoaded)?;
+        let document = Document {
+            images: resolve_images(&engine::image_sources(&html), &self.images),
+            html,
             size: oriented(self.size, self.orientation),
             fonts: self.fonts.clone(),
-            ..Layout::default()
+            metadata: self.metadata.clone(),
+            encryption: self.encryption.clone(),
+            scale: 1.0,
+            ..Document::default()
         };
-        Ok(engine::render(html, &layout)?)
+        Ok(engine::render(&document)?)
     }
 
     /// Writes the PDF to a file, or to the configured `disk`: `save($filename)`.
@@ -160,13 +227,7 @@ impl Pdf {
     ///
     /// Fails when the PDF can't be rendered or written.
     pub async fn save_to(&self, filename: &str, disk: Option<&str>) -> laravel::Result<&Self> {
-        let pdf = self.output()?;
-        match disk {
-            Some(disk) => {
-                laravel::storage::disk(disk)?.put(filename, pdf).await?;
-            }
-            None => std::fs::write(filename, pdf)?,
-        }
+        crate::builder::write(disk, filename, self.output()?).await?;
         Ok(self)
     }
 
@@ -190,6 +251,27 @@ impl Pdf {
         let pdf = self.output()?;
         Ok(pdf_response(pdf, "inline", filename, false))
     }
+}
+
+/// The bytes of each image `src`: the ones given, `data:` URIs, and files under the public
+/// path (dompdf's `public_path`, `public/` by default), kept inside the `chroot`.
+pub(crate) fn resolve_images(sources: &[String], given: &BTreeMap<String, Vec<u8>>) -> BTreeMap<String, Vec<u8>> {
+    let config = config::current();
+    let base = base_path();
+    let public = config.public_path.clone().unwrap_or_else(|| base.join("public"));
+    let chroot = config.chroot.clone().unwrap_or(base);
+    let mut images = BTreeMap::new();
+    for src in sources {
+        let bytes = given.get(src).cloned().or_else(|| engine::data_uri(src)).or_else(|| {
+            (!src.starts_with("http://") && !src.starts_with("https://"))
+                .then(|| engine::local_image(src, &public, &chroot))
+                .flatten()
+        });
+        if let Some(bytes) = bytes {
+            images.insert(src.clone(), bytes);
+        }
+    }
+    images
 }
 
 fn base_path() -> PathBuf {

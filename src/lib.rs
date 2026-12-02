@@ -12,12 +12,14 @@ pub mod dompdf;
 mod engine;
 mod error;
 mod fake;
+mod job;
 mod paper;
 mod provider;
 mod response;
 
-pub use crate::builder::Pdf;
+pub use crate::builder::{Meta, Pdf};
 pub use crate::config::PdfConfig;
+pub use crate::engine::{Encryption, Metadata, Permission};
 pub use crate::error::PdfError;
 pub use crate::fake::PdfFake;
 pub use crate::paper::{Format, Orientation, Unit};
