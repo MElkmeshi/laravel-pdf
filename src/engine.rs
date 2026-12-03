@@ -106,13 +106,28 @@ pub(crate) struct Document {
 
 const MM: f32 = 72.0 / 25.4;
 
+/// The DejaVu Sans faces dompdf ships, under the family names `font-family` selects them by.
+#[cfg(feature = "dejavu")]
+const BUNDLED_FONTS: &[(&str, &[u8])] = &[
+    ("DejaVu Sans", include_bytes!("../fonts/DejaVuSans.ttf")),
+    ("DejaVu Sans Bold", include_bytes!("../fonts/DejaVuSans-Bold.ttf")),
+];
+
+#[cfg(not(feature = "dejavu"))]
+const BUNDLED_FONTS: &[(&str, &[u8])] = &[];
+
 /// Renders the document as a PDF.
 pub(crate) fn render(document: &Document) -> Result<Vec<u8>, PdfError> {
-    let fonts: BTreeMap<String, Base64OrRaw> = document
+    let mut fonts: BTreeMap<String, Base64OrRaw> = document
         .fonts
         .iter()
         .map(|(family, bytes)| (family.clone(), Base64OrRaw::Raw(bytes.clone())))
         .collect();
+    for (family, bytes) in BUNDLED_FONTS {
+        fonts
+            .entry((*family).to_owned())
+            .or_insert_with(|| Base64OrRaw::Raw(bytes.to_vec()));
+    }
     let images: BTreeMap<String, Base64OrRaw> = document
         .images
         .iter()

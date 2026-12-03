@@ -5,6 +5,7 @@ All notable changes to this package are documented here. The format follows [Kee
 ## Unreleased
 
 - dompdf's `download` and `stream` quote the file name in `Content-Disposition` only when Symfony's `HeaderUtils::makeDisposition` does: `attachment; filename=invoice.pdf`, not `attachment; filename="invoice.pdf"`.
+- A `dejavu` feature that bundles DejaVu Sans regular and bold, the fonts dompdf ships, so `font-family: DejaVu Sans` and non-Latin text work without embedding a font.
 
 ## 0.2.0 — 2026-12-02
 

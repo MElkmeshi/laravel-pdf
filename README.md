@@ -35,6 +35,12 @@ Application::configure()
 
 There's nothing to migrate and nothing to install on the server.
 
+dompdf ships the DejaVu fonts, so templates can use `font-family: DejaVu Sans` for Cyrillic, Greek, Arabic and other non-Latin text without any setup. To get the same here, turn on the `dejavu` feature, which bundles DejaVu Sans regular and bold (about 1.4 MB) and registers them for every PDF:
+
+```shell
+cargo add laravel-pdf --features dejavu
+```
+
 ## The dompdf API
 
 `laravel_pdf::dompdf::Pdf` is barryvdh/laravel-dompdf's `Pdf` facade:
@@ -141,7 +147,7 @@ async fn invoices_are_saved(app: Application) -> laravel::Result<()> {
 
 ## What HTML and CSS the engine supports
 
-printpdf 0.13 lays out HTML and CSS with its own engine, in Rust. It is meant for documents such as invoices, receipts, reports and letters: headings, paragraphs, lists, tables and inline styles for fonts, sizes and colors, flowing over several pages. Fonts you embed with `.with_font("DejaVu Sans", bytes)` are used by `font-family`. Check your templates with it, as support for individual CSS properties is narrower than a browser's.
+printpdf 0.13 lays out HTML and CSS with its own engine, in Rust. It is meant for documents such as invoices, receipts, reports and letters: headings, paragraphs, lists, tables and inline styles for fonts, sizes and colors, flowing over several pages. Fonts you embed with `.with_font("DejaVu Sans", bytes)` are used by `font-family`; with the `dejavu` feature, `DejaVu Sans` (regular and bold) is there without embedding it, and a font you embed under that name wins. Check your templates with it, as support for individual CSS properties is narrower than a browser's.
 
 It doesn't run JavaScript, and it doesn't support everything Chromium (spatie's Browsershot driver) or dompdf does. Keep PDF views simple and table-based, as you would for dompdf. For example:
 
@@ -202,4 +208,4 @@ Application::configure()
 
 ## License
 
-PDF for Laravel Rust is open-sourced software licensed under the [MIT license](LICENSE.md). barryvdh/laravel-dompdf is © barryvdh; spatie/laravel-pdf is © Spatie.
+PDF for Laravel Rust is open-sourced software licensed under the [MIT license](LICENSE.md). barryvdh/laravel-dompdf is © barryvdh; spatie/laravel-pdf is © Spatie. The DejaVu fonts the `dejavu` feature bundles are © Bitstream and the DejaVu authors, under the [DejaVu fonts license](fonts/DejaVu-LICENSE).
