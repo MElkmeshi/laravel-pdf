@@ -21,7 +21,7 @@ use crate::config;
 use crate::engine::{self, Document, Encryption, Metadata, Permission};
 use crate::fake;
 use crate::paper::{Format, Orientation, Unit, oriented};
-use crate::response::pdf_response;
+use crate::response::{pdf_response, quoted_disposition};
 
 #[derive(Debug, Clone, PartialEq)]
 enum Source {
@@ -517,7 +517,7 @@ impl Pdf {
 
         let pdf = self.generate_pdf_content()?;
         let kind = if self.attachment { "attachment" } else { "inline" };
-        Ok(pdf_response(pdf, kind, &self.download_name, false))
+        Ok(pdf_response(pdf, quoted_disposition(kind, &self.download_name), false))
     }
 }
 

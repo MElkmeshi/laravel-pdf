@@ -21,7 +21,7 @@ use crate::config;
 use crate::engine::{self, Document, Encryption, Metadata, Permission};
 use crate::error::PdfError;
 use crate::paper::{Format, Orientation, oriented};
-use crate::response::pdf_response;
+use crate::response::{disposition, pdf_response};
 
 /// A PDF document: `Barryvdh\DomPDF\PDF`, which the `Pdf` facade returns.
 #[derive(Debug, Clone)]
@@ -239,7 +239,7 @@ impl Pdf {
     /// Fails when the PDF can't be rendered.
     pub fn download(&self, filename: &str) -> laravel::Result<Response> {
         let pdf = self.output()?;
-        Ok(pdf_response(pdf, "attachment", filename, true))
+        Ok(pdf_response(pdf, disposition("attachment", filename), true))
     }
 
     /// A response that shows the PDF in the browser: `stream($filename)`.
@@ -249,7 +249,7 @@ impl Pdf {
     /// Fails when the PDF can't be rendered.
     pub fn stream(&self, filename: &str) -> laravel::Result<Response> {
         let pdf = self.output()?;
-        Ok(pdf_response(pdf, "inline", filename, false))
+        Ok(pdf_response(pdf, disposition("inline", filename), false))
     }
 }
 

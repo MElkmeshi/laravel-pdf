@@ -4,6 +4,8 @@ All notable changes to this package are documented here. The format follows [Kee
 
 ## Unreleased
 
+- dompdf's `download` and `stream` quote the file name in `Content-Disposition` only when Symfony's `HeaderUtils::makeDisposition` does: `attachment; filename=invoice.pdf`, not `attachment; filename="invoice.pdf"`.
+
 ## 0.2.0 — 2026-12-02
 
 - Images: `data:` URIs, files under the public path, given bytes (`with_image`) and remote images (`load_remote_images`).
