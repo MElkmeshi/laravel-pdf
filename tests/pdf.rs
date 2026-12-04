@@ -69,7 +69,8 @@ async fn dompdf_downloads_with_the_php_headers(app: Application) {
     response
         .assert_ok()
         .assert_header("content-type", "application/pdf")
-        .assert_header("content-disposition", "attachment; filename=\"invoice.pdf\"");
+        .assert_header("content-disposition", "attachment; filename=invoice.pdf")
+        .assert_header_present("content-length");
     assert!(response.text().starts_with("%PDF-"));
 }
 
@@ -77,7 +78,7 @@ async fn dompdf_downloads_with_the_php_headers(app: Application) {
 async fn dompdf_streams_inline_with_a_fallback_name(app: Application) {
     app.get("/dompdf/stream").await.assert_ok().assert_header(
         "content-disposition",
-        "inline; filename=\"schiot.pdf\"; filename*=utf-8''%D1%81%D1%87%D1%91%D1%82.pdf",
+        "inline; filename=schiot.pdf; filename*=utf-8''%D1%81%D1%87%D1%91%D1%82.pdf",
     );
 }
 

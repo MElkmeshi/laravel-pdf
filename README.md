@@ -67,7 +67,7 @@ pub async fn invoice(Params(id): Params<i64>) -> laravel::Result<Response> {
 | `.set_encryption(password, owner, &["print", "copy"])` | `setEncryption($password, $owner, $pc)` |
 | `.with_image(src, bytes)`, `.load_remote_images().await?` | images dompdf would fetch with `enable_remote` |
 
-Non-ASCII file names get an ASCII fallback and a `filename*` parameter, as Symfony's `HeaderUtils::makeDisposition` writes them.
+`download` and `stream` write `Content-Disposition` as Symfony's `HeaderUtils::makeDisposition` does: the file name is quoted only when it isn't an HTTP token (`attachment; filename=invoice.pdf`, `attachment; filename="my invoice.pdf"`), and a non-ASCII name gets an ASCII fallback and a `filename*` parameter (`inline; filename=schiot.pdf; filename*=utf-8''%D1%81...`). The spatie API always quotes the name, as spatie does.
 
 ## The spatie API
 
